@@ -29,7 +29,51 @@ const User = require('../models/User');
 const addiService = require('../services/addiService');
 const sistecreditoService = require('../services/sistecreditoService');
 const { markOrderAsPaid } = require('../utils/orderFulfillment');
-const { PAYMENT_METHODS, normalizePaymentMethod, surchargePercent } = require('../config/payments');
+const {
+    PAYMENT_METHODS,
+    normalizePaymentMethod,
+    surchargePercent,
+    sistecreditoWhatsappEnabled,
+    salesWhatsapp,
+} = require('../config/payments');
+
+/**
+ * Enlace de WhatsApp con el que el cliente abre el tramite de Sistecredito.
+ *
+ * Es el mismo mensaje que arma la tienda en src/config/whatsapp.js. Vive
+ * tambien aqui porque el backend tiene que poder responderlo cuando la version
+ * de la web desplegada todavia no conoce el modo asesor.
+ */
+const whatsappSistecreditoUrl = (order) => {
+    const numero = salesWhatsapp();
+    if (!numero) return null;
+
+    const pesos = (n) => `$${Math.round(Number(n) || 0).toLocaleString('es-CO')}`;
+    const referencia = `#${String(order._id).slice(-8).toUpperCase()}`;
+    const items = order.orderItems || [];
+
+    const lineas = items
+        .slice(0, 10)
+        .map((i) => `• ${i.quantity}x ${i.name}${i.selectedVariation ? ` (${i.selectedVariation})` : ''}`);
+    if (items.length > 10) lineas.push(`• …y ${items.length - 10} más`);
+
+    const texto = [
+        '¡Hola! Quiero comprar con *Sistecrédito*',
+        '',
+        `Pedido: ${referencia}`,
+        `Total: ${pesos(order.totalPrice)}`,
+        order.shippingAddress?.fullName ? `A nombre de: ${order.shippingAddress.fullName}` : null,
+        '',
+        lineas.length ? 'Productos:' : null,
+        lineas.length ? lineas.join('\n') : null,
+        '',
+        'Ya dejé el pedido registrado en la tienda. ¿Me ayudan con el proceso de afiliación y aprobación del crédito?',
+    ]
+        .filter((l) => l !== null)
+        .join('\n');
+
+    return `https://wa.me/${numero}?text=${encodeURIComponent(texto)}`;
+};
 
 const PROVIDERS = {
     ADDI: addiService,
@@ -120,6 +164,45 @@ const splitName = (fullName = '') => {
  * @route   GET /api/payments/methods
  * @access  Público
  */
+/**
+ * Sistecredito tiene dos formas de funcionar, y el checkout necesita saber cual:
+ *
+ *   flow: 'api'       la integracion normal, el backend crea la solicitud y
+ *                     devuelve la URL de Sistecredito. Requiere credenciales.
+ *   flow: 'whatsapp'  no hay integracion tecnica todavia, pero la tienda si
+ *                     vende con Sistecredito: se registra el pedido y un asesor
+ *                     termina la afiliacion con el cliente por WhatsApp.
+ *
+ * Mientras no haya credenciales se ofrece el modo WhatsApp, que es lo que hoy
+ * refleja como se vende de verdad. El dia que entren las credenciales, este
+ * mismo codigo pasa solo al modo API sin tocar el checkout.
+ */
+const sistecreditoMethod = (simulator) => {
+    const conApi = sistecreditoService.isConfigured();
+
+    if (conApi || simulator) {
+        return {
+            ...PAYMENT_METHODS.SISTECREDITO,
+            ...sistecreditoService.publicConfig(),
+            surchargePercent: surchargePercent('SISTECREDITO'),
+            available: true,
+            simulated: !conApi && simulator,
+            flow: 'api',
+        };
+    }
+
+    return {
+        ...PAYMENT_METHODS.SISTECREDITO,
+        surchargePercent: surchargePercent('SISTECREDITO'),
+        available: sistecreditoWhatsappEnabled(),
+        simulated: false,
+        flow: 'whatsapp',
+        // Sin limites propios: los pone el asesor segun el cupo del cliente.
+        minAmount: Number(process.env.SISTECREDITO_MIN_AMOUNT) || 0,
+        maxAmount: Number(process.env.SISTECREDITO_MAX_AMOUNT) || 0,
+    };
+};
+
 exports.getAvailableMethods = (req, res) => {
     const simulator = simulatorEnabled();
 
@@ -136,13 +219,7 @@ exports.getAvailableMethods = (req, res) => {
             available: addiService.isConfigured() || simulator,
             simulated: !addiService.isConfigured() && simulator,
         },
-        {
-            ...PAYMENT_METHODS.SISTECREDITO,
-            ...sistecreditoService.publicConfig(),
-            surchargePercent: surchargePercent('SISTECREDITO'),
-            available: sistecreditoService.isConfigured() || simulator,
-            simulated: !sistecreditoService.isConfigured() && simulator,
-        },
+        sistecreditoMethod(simulator),
     ];
 
     res.json({ methods: methods.filter((m) => m.available), simulator });
@@ -179,6 +256,27 @@ exports.createApplication = async (req, res) => {
 
         if (order.isPaid) {
             return res.status(409).json({ msg: 'Esta orden ya fue pagada' });
+        }
+
+        // Sistecredito atendido por un asesor: no hay ninguna solicitud que
+        // crear contra el financiador, el tramite lo hace una persona.
+        //
+        // Se responde en `applicationUrl` a proposito: es el campo al que la
+        // tienda YA redirige para Addi, asi que una version de la web que
+        // todavia no conozca `flow: 'whatsapp'` tambien manda al cliente al
+        // sitio correcto en vez de dejarle un error. Gracias a esto el orden
+        // del despliegue (backend o dist/ primero) deja de importar.
+        if (
+            provider.code === 'SISTECREDITO' &&
+            !provider.service.isConfigured() &&
+            sistecreditoWhatsappEnabled()
+        ) {
+            const applicationUrl = whatsappSistecreditoUrl(order);
+            if (applicationUrl) {
+                console.log(`[Cuotas] Sistecredito por asesor para la orden ${order._id}`);
+                return res.json({ applicationUrl, flow: 'whatsapp', provider: 'SISTECREDITO' });
+            }
+            console.error('[Cuotas] Sistecredito en modo asesor pero sin numero de WhatsApp (SALES_WHATSAPP / STORE_NAME).');
         }
 
         const configured = provider.service.isConfigured();

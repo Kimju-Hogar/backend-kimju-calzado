@@ -103,8 +103,67 @@ const applySurcharge = (baseAmount, code) => {
     return { base, percentage, amount, total: base + amount };
 };
 
+/**
+ * Etiqueta del medio de pago tal como se le muestra a una persona en el correo.
+ *
+ * Es distinta de `reportLabel` a proposito: el Panel necesita un nombre corto y
+ * estable para agrupar, y el correo necesita que se entienda de un vistazo cómo
+ * pagó el cliente sin tener que abrir nada.
+ */
+const EMAIL_LABELS = {
+    WOMPI: 'Wompi (tarjeta, PSE, Nequi o Bancolombia)',
+    ADDI: 'Addi (crédito a cuotas)',
+    SISTECREDITO: 'Sistecrédito (crédito a cuotas)',
+    MANUAL: 'Pago manual registrado por un administrador',
+};
+
+const getEmailLabel = (code) => {
+    const normalized = normalizePaymentMethod(code);
+    return normalized ? EMAIL_LABELS[normalized] : 'Medio de pago no identificado';
+};
+
+/**
+ * Sistecredito atendido por un asesor en WhatsApp, sin integracion por API.
+ *
+ * El comercio todavia no tiene contrato tecnico con Sistecredito, pero si vende
+ * con ellos: el cliente elige Sistecredito, queda el pedido registrado y un
+ * asesor termina la afiliacion por WhatsApp. Esto es lo que habilita esa
+ * opcion. Si algun dia entran las credenciales de la API, `isConfigured()` del
+ * servicio pasa a mandar y este modo deja de usarse solo.
+ *
+ * Se apaga poniendo SISTECREDITO_WHATSAPP=false.
+ */
+const sistecreditoWhatsappEnabled = () =>
+    String(process.env.SISTECREDITO_WHATSAPP ?? 'true').trim().toLowerCase() !== 'false';
+
+/**
+ * WhatsApp de ventas de la tienda, para el modo asesor de Sistecredito.
+ *
+ * Lo normal es ponerlo en SALES_WHATSAPP. Los numeros de abajo estan aqui para
+ * que el modo asesor funcione sin tener que tocar las variables de entorno del
+ * hosting: son los mismos que la tienda ya publica en su web, y se distinguen
+ * por STORE_NAME, que viene bien puesto en cada backend.
+ *
+ * Si no se puede resolver ninguno se devuelve cadena vacia, y quien llama debe
+ * tratarlo como «no disponible» en vez de armar un enlace roto.
+ */
+const WHATSAPP_POR_TIENDA = {
+    'kimju hogar': '573146757580',
+    'kimju calzado': '573242509218',
+};
+
+const salesWhatsapp = () => {
+    const explicito = String(process.env.SALES_WHATSAPP || '').replace(/\D/g, '');
+    if (explicito) return explicito;
+    const tienda = String(process.env.STORE_NAME || '').trim().toLowerCase();
+    return WHATSAPP_POR_TIENDA[tienda] || '';
+};
+
 module.exports = {
     surchargePercent,
+    getEmailLabel,
+    sistecreditoWhatsappEnabled,
+    salesWhatsapp,
     applySurcharge,
     PAYMENT_METHODS,
     PAYMENT_METHOD_CODES,

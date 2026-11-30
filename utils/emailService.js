@@ -1,4 +1,37 @@
 const nodemailer = require('nodemailer');
+const { getEmailLabel, getReportLabel } = require('../config/payments');
+
+/**
+ * Fila con el medio de pago.
+ *
+ * Va en el correo del cliente y en el aviso de venta. El motivo del segundo es
+ * practico: desde el correo se sabe si el dinero ya esta en la cuenta (Wompi) o
+ * si la venta depende de que un financiador apruebe (Addi, Sistecredito), sin
+ * tener que entrar al Panel a mirarlo.
+ */
+const medioDePagoHtml = (order, { paraAdmin = false } = {}) => {
+    const etiqueta = getEmailLabel(order.paymentMethod);
+
+    const estado = paraAdmin
+        ? (order.isPaid
+            ? '<span style="display: inline-block; margin-top: 8px; font-size: 12px; font-weight: 700; color: #4ADE80;">&#10004; Pago confirmado</span>'
+            : '<span style="display: inline-block; margin-top: 8px; font-size: 12px; font-weight: 700; color: #FBBF24;">&#9203; Pendiente de confirmacion</span>')
+        : '';
+
+    const recargo = order.surcharge && order.surcharge.amount > 0
+        ? `<div style="margin-top: 8px; font-size: 11px; color: #94a3b8;">Incluye un recargo del ${order.surcharge.percentage}&#37; del medio de pago: $${Number(order.surcharge.amount).toLocaleString()}</div>`
+        : '';
+
+    return `
+        <div style="background: rgba(236, 72, 153, 0.05); border: 1px solid rgba(236, 72, 153, 0.2); border-radius: 10px; padding: 18px; margin: 20px 0; text-align: left;">
+            <div style="font-size: 11px; font-weight: 900; color: #EC4899; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 6px;">Medio de pago</div>
+            <div style="font-size: 15px; font-weight: 800; color: #ffffff;">${etiqueta}</div>
+            ${estado}
+            ${recargo}
+        </div>
+    `;
+};
+
 
 const transporter = nodemailer.createTransport({
     service: 'gmail',
@@ -94,7 +127,7 @@ const sendOrderEmail = async (order, user) => {
         const htmlContent = getTemplate(
             `¡PEDIDO CONFIRMADO!`,
             `Hola <strong>${(user.name || 'Cliente').split(' ')[0]}</strong>,<br/><br/>
-            Tu pedido <strong>#${order._id}</strong> ha sido recibido exitosamente. Estamos preparándolo para envío.<br/><br/>${itemsHtml}`,
+            Tu pedido <strong>#${order._id}</strong> ha sido recibido exitosamente. Estamos preparándolo para envío.<br/><br/>${itemsHtml}${medioDePagoHtml(order)}`,
             'https://kimjuhogar.com/profile', // Link to view order
             'VER MI PEDIDO'
         );
@@ -160,6 +193,7 @@ const sendAdminNewOrderEmail = async (order, user) => {
         const htmlContent = getTemplate(
             'NUEVA VENTA REALIZADA',
             `¡Excelente noticia! Se ha registrado una nueva venta en la plataforma.<br/><br/>
+            ${medioDePagoHtml(order, { paraAdmin: true })}
             ${customerInfoHtml}
             <div style="text-align: left; font-weight: 700; color: #fff; margin-bottom: 10px; text-transform: uppercase;">Detalle de Orden #${order._id}</div>
             ${itemsHtml}`,
@@ -170,7 +204,7 @@ const sendAdminNewOrderEmail = async (order, user) => {
         const mailOptions = {
             from: '"Kimju Bot 🤖" <no-reply@kimjuhogar.com>',
             to: adminEmail,
-            subject: `💰 Nueva Venta #${order._id} - $${order.totalPrice.toLocaleString()}`,
+            subject: `💰 Nueva Venta por ${getReportLabel(order.paymentMethod)} #${order._id} - $${order.totalPrice.toLocaleString()}`,
             html: htmlContent
         };
 

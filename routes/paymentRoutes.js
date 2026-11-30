@@ -30,6 +30,11 @@ router.get('/verify/:id', wompiController.verifyTransaction);
 // @route   GET /api/payments/verify-by-reference/:orderId
 router.get('/verify-by-reference/:orderId', wompiController.verifyTransactionByReference);
 
+// @desc    Conciliar pagos de Wompi que no llegaron por el webhook
+// @route   POST /api/payments/wompi/reconcile
+// @access  Secreto compartido
+router.post('/wompi/reconcile', wompiController.reconcilePending);
+
 // ── Pagos a cuotas: Addi y Sistecrédito ──────────────────────────────────────
 
 // @desc    Crear la solicitud de crédito en el financiador

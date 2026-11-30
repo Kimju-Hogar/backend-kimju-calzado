@@ -3,6 +3,7 @@ const Product = require('../models/Product');
 const { sendTrackingEmail } = require('../utils/emailService');
 const { markOrderAsPaid } = require('../utils/orderFulfillment');
 const { normalizePaymentMethod, PAYMENT_METHODS, applySurcharge } = require('../config/payments');
+const { fetchTransactionById } = require('./wompiController');
 const { storeName } = require('../services/panelSync');
 
 // @desc    Listar todas las ordenes
@@ -256,11 +257,53 @@ exports.verifyWompiPayment = async (req, res) => {
             return res.json(order);
         }
 
+        // El estado lo dice Wompi, NO el navegador.
+        //
+        // Antes bastaba con llamar a esta ruta con el id de una orden propia
+        // para que quedara pagada: se descontaba stock y se reportaba la venta
+        // al Panel sin que hubiera entrado un peso. Ahora se consulta la
+        // transaccion contra Wompi y se comprueba ademas que corresponde a esta
+        // orden y por el importe correcto.
+        if (!transactionId) {
+            return res.status(400).json({ message: 'Falta el identificador de la transaccion' });
+        }
+
+        const transaction = await fetchTransactionById(transactionId);
+
+        if (!transaction) {
+            return res.status(402).json({ message: 'Wompi no reconoce esa transaccion' });
+        }
+
+        if (String(transaction.reference) !== String(order._id)) {
+            console.error(
+                `[WOMPI] La transaccion ${transactionId} apunta a la referencia ` +
+                `${transaction.reference}, no a la orden ${order._id}`
+            );
+            return res.status(400).json({ message: 'La transaccion no corresponde a esta orden' });
+        }
+
+        if (transaction.status !== 'APPROVED') {
+            return res.status(402).json({
+                message: `El pago no esta aprobado (Wompi dice: ${transaction.status})`,
+                status: transaction.status,
+            });
+        }
+
+        const esperadoEnCentavos = Math.round(Number(order.totalPrice) * 100);
+        if (Math.abs(Number(transaction.amount_in_cents) - esperadoEnCentavos) > 100) {
+            console.error(
+                `[WOMPI] Importe distinto en la orden ${order._id}: ` +
+                `cobrado ${transaction.amount_in_cents}, esperado ${esperadoEnCentavos}`
+            );
+            return res.status(400).json({ message: 'El importe pagado no coincide con la orden' });
+        }
+
         const updatedOrder = await markOrderAsPaid(order, {
             method: 'WOMPI',
             transactionId,
-            rawStatus: 'APPROVED',
-            customerEmail: order.shippingAddress?.email || req.user.email,
+            rawStatus: transaction.status,
+            customerEmail:
+                transaction.customer_email || order.shippingAddress?.email || req.user.email,
         });
 
         res.json(updatedOrder);

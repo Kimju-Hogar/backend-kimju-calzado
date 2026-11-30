@@ -64,8 +64,15 @@ const decreaseStock = async (orderItems) => {
  * @param {string} params.transactionId
  * @param {string} [params.rawStatus]
  * @param {string} [params.customerEmail]
+ * @param {boolean} [params.notifyCustomer=true]  false para conciliaciones de
+ *        ordenes viejas: al dueño de la tienda hay que avisarle siempre, pero
+ *        escribirle «tu pedido está confirmado» a un cliente que compró hace
+ *        tres meses confunde mas de lo que ayuda.
  */
-const markOrderAsPaid = async (order, { method, transactionId, rawStatus, customerEmail } = {}) => {
+const markOrderAsPaid = async (
+    order,
+    { method, transactionId, rawStatus, customerEmail, notifyCustomer = true } = {}
+) => {
     if (!order) throw new Error('Orden no encontrada');
 
     if (order.isPaid) {
@@ -99,8 +106,22 @@ const markOrderAsPaid = async (order, { method, transactionId, rawStatus, custom
             : { email: customerEmail || order.shippingAddress?.email, name: order.shippingAddress?.fullName || 'Cliente' };
 
         if (recipient.email) {
-            await sendOrderEmail(order, recipient);
-            await sendAdminNewOrderEmail(order, recipient);
+            if (notifyCustomer) await sendOrderEmail(order, recipient);
+
+            // sendAdminNewOrderEmail atrapa sus propios errores y devuelve
+            // false, asi que el catch de abajo NUNCA se dispara por un fallo
+            // de SMTP. Sin mirar el resultado, una contrasena de aplicacion
+            // caducada deja de avisar de las ventas sin que nada lo grite.
+            const avisada = await sendAdminNewOrderEmail(order, recipient);
+            if (!avisada) {
+                console.error('='.repeat(64));
+                console.error(
+                    `[Fulfillment] EL AVISO DE VENTA NO SALIO POR CORREO ` +
+                    `(orden ${order._id}, pagada con ${normalizedMethod})`
+                );
+                console.error('[Fulfillment] Revisa EMAIL_USER, EMAIL_PASS y ADMIN_EMAIL.');
+                console.error('='.repeat(64));
+            }
         } else {
             console.warn(`[Fulfillment] Sin destinatario de correo para la orden ${order._id}`);
         }
