@@ -1,4 +1,5 @@
 const Product = require('../models/Product');
+const { regexFlexible } = require('../utils/busqueda');
 
 const PRICE_MARKUP = 1.03; // 3% markup for website price
 const IMAGE_BASE_URL = process.env.IMAGE_BASE_URL || 'https://api.kimjuhogar.com';
@@ -65,7 +66,10 @@ exports.getProducts = async (req, res) => {
         }
 
         if (search) {
-            query.name = { $regex: search, $options: 'i' };
+            // `$options: 'i'` ignora mayúsculas pero no tildes, así que
+            // "camara" no encontraba "CÁMARA". regexFlexible abre cada
+            // vocal a sus variantes acentuadas.
+            query.name = { $regex: regexFlexible(search), $options: 'i' };
         }
 
         let products = await Product.find(query).sort({ createdAt: -1 });
